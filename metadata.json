@@ -1,0 +1,6 @@
+{
+  "name": "AI Headshot Pro",
+  "description": "Professional AI-powered headshot and profile photo generator. Get instant, high-quality headshots, LinkedIn photos, and passport-size photos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,143 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ==========================================
+    // THE GLOBAL SAFETY NET (DEFAULT DENY ALL)
+    // ==========================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==========================================
+    // SECTOR 3: PRIMITIVE SECURITY DEFINITIONS
+    // ==========================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == "mandloirishabh4@gmail.com";
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // ==========================================
+    // SECTOR 4: COLLECTION FORTRESS RULES
+    // ==========================================
+
+    // 1. USERS COLLECTION (PII PROTECTION)
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'createdAt']) &&
+             data.keys().size() == 4 &&
+             data.id is string && data.id.size() <= 128 && data.id == request.auth.uid &&
+             data.name is string && data.name.size() <= 256 &&
+             data.email is string && data.email.size() <= 256 && data.email == request.auth.token.email &&
+             data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) && isValidUser(incoming()) && incoming().createdAt == request.time;
+      // Action: Update Name (Tightly scoped profile edit)
+      allow update: if isOwner(userId) && isValidUser(incoming()) && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['name'])
+      ) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin();
+    }
+
+    // 2. PAYMENTS COLLECTION (IMMUTABILITY CONTROL)
+    function isValidPayment(data) {
+      return data.keys().hasAll(['id', 'userId', 'amount', 'paymentStatus', 'stripePaymentId', 'upsells', 'createdAt']) &&
+             data.keys().size() == 7 &&
+             data.id is string && data.id.size() <= 128 &&
+             data.userId is string && data.userId.size() <= 128 && data.userId == request.auth.uid &&
+             (data.amount is int || data.amount is float) && data.amount > 0 &&
+             data.paymentStatus is string && (data.paymentStatus == 'pending' || data.paymentStatus == 'succeeded' || data.paymentStatus == 'failed') &&
+             data.stripePaymentId is string && data.stripePaymentId.size() <= 256 &&
+             data.upsells is map &&
+             data.upsells.keys().hasAll(['extraHeadshots', 'highRes4K', 'additionalStyles']) &&
+             data.upsells.keys().size() == 3 &&
+             data.upsells.extraHeadshots is bool &&
+             data.upsells.highRes4K is bool &&
+             data.upsells.additionalStyles is bool &&
+             data.createdAt is timestamp;
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      // Explicitly enforce query constraint; no client bypass to avoid massive read attacks
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(paymentId) && isValidPayment(incoming()) && incoming().createdAt == request.time;
+      // Payments are immutable from clients; only admins can edit or override ledger info
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // 3. GENERATED IMAGES (SAFE PORTRAIT STORAGE)
+    function isValidGeneratedImage(data) {
+      return data.keys().hasAll(['id', 'userId', 'imageUrl', 'imageType', 'style', 'createdAt']) &&
+             data.keys().size() == 6 &&
+             data.id is string && data.id.size() <= 128 &&
+             data.userId is string && data.userId.size() <= 128 && data.userId == request.auth.uid &&
+             data.imageUrl is string && data.imageUrl.size() <= 10000 &&
+             data.imageType is string && (
+               data.imageType == 'business_headshot' ||
+               data.imageType == 'linkedin_profile' ||
+               data.imageType == 'passport_size' ||
+               data.imageType == 'clean_background' ||
+               data.imageType == 'premium_studio' ||
+               data.imageType == 'extra_style_1' ||
+               data.imageType == 'extra_style_2'
+             ) &&
+             data.style is string && data.style.size() <= 256 &&
+             data.createdAt is timestamp;
+    }
+
+    match /generated_images/{imageId} {
+      allow get: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(imageId) && isValidGeneratedImage(incoming()) && incoming().createdAt == request.time;
+      // Immutable; only admin level corrections are allowed
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // 4. TRANSACTIONS COLLECTION (COMPLETE CLIENT ISOLATION)
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['id', 'paymentId', 'amount', 'status', 'createdAt']) &&
+             data.keys().size() == 5 &&
+             data.id is string && data.id.size() <= 128 &&
+             data.paymentId is string && data.paymentId.size() <= 128 &&
+             (data.amount is int || data.amount is float) &&
+             data.status is string && data.status.size() <= 128 &&
+             data.createdAt is timestamp;
+    }
+
+    match /transactions/{transactionId} {
+      // Standard clients are securely blocked from accessing financial ledgers
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(transactionId) && isValidTransaction(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidTransaction(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin();
+    }
+  }
+}
